@@ -20,8 +20,8 @@ const CERT = 'uEiCH0VdbhryzJcMtCfB0vLA4sOvHdQ4hq5w7CopcwU59bQ'
 
 describe('parseAddress', () => {
   test('parses an IPv4 address', () => {
-    assert.deepEqual(parseAddress(`152.236.3.22:12298:${CERT}`), {
-      ip: '152.236.3.22',
+    assert.deepEqual(parseAddress(`142.93.128.183:12298:${CERT}`), {
+      ip: '142.93.128.183',
       port: 12298,
       certhash: CERT,
     })
@@ -125,7 +125,7 @@ describe('parseAddress', () => {
 describe('formatAddress', () => {
   test('round-trips IPv4 and IPv6', () => {
     for (const s of [
-      `152.236.3.22:12298:${CERT}`,
+      `142.93.128.183:12298:${CERT}`,
       `[2634:4712::1111]:12298:${CERT}`,
       '[::1]:1:h',
       'gateway.example:443:h',

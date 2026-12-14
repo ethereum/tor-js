@@ -5,7 +5,7 @@ import { Gateway } from '../torJsGateway.js';
 
 mountChrome('connect');
 
-const DEFAULT_GATEWAY = '152.236.3.22:12298:uEiCH0VdbhryzJcMtCfB0vLA4sOvHdQ4hq5w7CopcwU59bQ';
+const DEFAULT_GATEWAY = '142.93.128.183:12298:uEiCH0VdbhryzJcMtCfB0vLA4sOvHdQ4hq5w7CopcwU59bQ';
 const $ = (id) => document.getElementById(id);
 const gatewayInput = $('gateway'), targetInput = $('target');
 const connectBtn = $('connect'), randomBtn = $('random');
