@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Other
+
+- The demo gateway has a new IP. The website, tests and CI now use
+  `142.93.128.183:12298:uEiCH0VdbhryzJcMtCfB0vLA4sOvHdQ4hq5w7CopcwU59bQ`
+  (same port and certhash).
+
 ## 0.4.4
 
 No API breaks. Per-key circuit isolation, a host-supplied fast-bootstrap
