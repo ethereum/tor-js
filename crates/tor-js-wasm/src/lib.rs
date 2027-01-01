@@ -49,7 +49,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use arti_client::config::CfgPath;
+use arti_client::config::{BridgeConfigBuilder, CfgPath};
 use arti_client::{IsolationToken, StreamPrefs, TorClient as ArtiTorClient, TorClientConfig};
 use isolation::{IsolationGroups, KeyError, MAX_KEY_LEN};
 use serde::Deserialize;
@@ -232,6 +232,10 @@ pub struct TorClientOptions {
     storage: Option<JsStorageInterface>,
     /// Optional callback returning bootstrap.zip bytes for fast directory pre-population
     fast_bootstrap: Option<js_sys::Function>,
+    /// Optional list of Tor bridge lines (e.g. a Snowflake bridge). When set,
+    /// Arti uses these bridges as its entry guards and dials them through the
+    /// JS connect callback instead of regular relays.
+    bridges: Option<js_sys::Array>,
 }
 
 #[wasm_bindgen]
@@ -252,6 +256,7 @@ impl TorClientOptions {
             connect,
             storage: None,
             fast_bootstrap: None,
+            bridges: None,
         }
     }
 
@@ -281,6 +286,18 @@ impl TorClientOptions {
     #[wasm_bindgen(js_name = withFastBootstrap)]
     pub fn with_fast_bootstrap(mut self, callback: js_sys::Function) -> Self {
         self.fast_bootstrap = Some(callback);
+        self
+    }
+
+    /// Configure Tor bridge lines (e.g. `"Bridge 192.0.2.3:80 <fingerprint>"`).
+    ///
+    /// When set, Arti uses the bridges as its entry guards and downloads the
+    /// directory through them. The JS connect callback still receives every
+    /// dial target; a custom `socketProvider` can map the bridge address to a
+    /// pluggable transport such as Snowflake.
+    #[wasm_bindgen(js_name = withBridges)]
+    pub fn with_bridges(mut self, bridges: js_sys::Array) -> Self {
+        self.bridges = Some(bridges);
         self
     }
 }
@@ -638,6 +655,36 @@ async fn create_client(options: TorClientOptions) -> Result<TorClient, JsValue> 
         .storage()
         .cache_dir(CfgPath::new("/wasm/cache".to_owned()))
         .state_dir(CfgPath::new("/wasm/state".to_owned()));
+
+    // 1b. Optional bridges: Arti will use them as entry guards and dial them
+    // through the JS connect callback (e.g. a Snowflake transport).
+    if let Some(bridges) = options.bridges {
+        let list = config_builder.bridges().bridges();
+        for i in 0..bridges.length() {
+            let line = bridges
+                .get(i)
+                .as_string()
+                .ok_or_else(|| {
+                    JsTorError::config(format!("bridges[{i}] must be a string")).into_js_value()
+                })?;
+            let parsed: BridgeConfigBuilder = line.parse().map_err(|e| {
+                JsTorError::config(format!("Invalid bridge line {i:?}: {e}")).into_js_value()
+            })?;
+            list.push(parsed);
+        }
+        info!("Configured {} bridge(s)", bridges.length());
+        // Bridges (e.g. Snowflake) are slow: allow more time for a circuit
+        // request to succeed (default is 60 s), and for the channel connect
+        // (transport dial + TLS + Tor link handshake; default is 5 s for
+        // direct connections, which is how a bridge without a pluggable
+        // transport is classified).
+        config_builder
+            .circuit_timing()
+            .request_timeout(std::time::Duration::from_secs(300));
+        config_builder
+            .channel()
+            .connect_timeout(std::time::Duration::from_secs(120));
+    }
 
     let config = config_builder
         .build()

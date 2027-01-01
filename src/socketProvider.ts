@@ -21,9 +21,10 @@ import type { Log } from './Log.js';
 const HAS_DENO = typeof (globalThis as any).Deno !== 'undefined';
 const HAS_NODE = typeof (globalThis as any).process?.versions?.node !== 'undefined';
 
-function defaultStrategies(hasGateway: boolean): string[] {
+function defaultStrategies(hasGateway: boolean, hasSnowflake: boolean): string[] {
   const s: string[] = [];
   if (HAS_DENO || HAS_NODE) s.push('direct');
+  if (hasSnowflake) s.push('snowflake');
   if (hasGateway) s.push('kps');
   return s;
 }
@@ -173,6 +174,107 @@ export class ArtiSocket {
 }
 
 // ---------------------------------------------------------------------------
+// Snowflake transport (injected dialer)
+// ---------------------------------------------------------------------------
+
+/**
+ * A raw byte pipe to the Snowflake bridge, as returned by a Snowflake dialer
+ * (see the `tor-js-snowflake` package). Operations are serialized by the
+ * caller: one read, write, or closeWrite at a time.
+ */
+export interface SnowflakePipeLike {
+  /** Read up to `max` bytes; an empty array means EOF. */
+  read(max: number): Promise<Uint8Array>;
+  /** Write all bytes; resolves to the number written. */
+  write(data: Uint8Array): Promise<number>;
+  /** Half-close the write side; reads continue until EOF. */
+  closeWrite(): Promise<void>;
+  /** Tear down the pipe and its WebRTC connection. */
+  close(): void;
+}
+
+/** Dials Snowflake bridges (e.g. the WASM client from `tor-js-snowflake`). */
+export interface SnowflakeDialerLike {
+  dial(): Promise<SnowflakePipeLike>;
+}
+
+/**
+ * Wrap a Snowflake pipe as an {@link ArtiSocket}. The pipe is the raw byte
+ * stream to the Snowflake bridge; Arti speaks TLS and the Tor protocol over it.
+ */
+function artiSocketFromSnowflakePipe(pipe: SnowflakePipeLike): ArtiSocket {
+  let resolveClosed!: (info: ArtiSocketCloseInfo) => void;
+  const closed = new Promise<ArtiSocketCloseInfo>((resolve) => { resolveClosed = resolve; });
+  let closedReported = false;
+  const reportClosed = (info: ArtiSocketCloseInfo) => {
+    if (closedReported) return;
+    closedReported = true;
+    resolveClosed(info);
+  };
+
+  // Reads and writes may overlap: the WASM pipe pumps bytes both ways in a
+  // background task, and a pending read() must not block write() (TLS keeps
+  // a read outstanding while it writes). Serialize within each direction.
+  let readChain: Promise<unknown> = Promise.resolve();
+  const serialRead = <T>(op: () => Promise<T>): Promise<T> => {
+    const next = readChain.then(op, op);
+    readChain = next.catch(() => {});
+    return next;
+  };
+  let writeChain: Promise<unknown> = Promise.resolve();
+  const serialWrite = <T>(op: () => Promise<T>): Promise<T> => {
+    const next = writeChain.then(op, op);
+    writeChain = next.catch(() => {});
+    return next;
+  };
+
+  const readable = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await serialRead(() => pipe.read(16 * 1024));
+        if (chunk.length === 0) {
+          controller.close();
+          reportClosed({ ok: true });
+          return;
+        }
+        controller.enqueue(chunk);
+      } catch (e: any) {
+        controller.error(e);
+        reportClosed({ ok: false, reason: e?.message ?? String(e) });
+      }
+    },
+    cancel() {
+      pipe.close();
+      reportClosed({ ok: true });
+    },
+  });
+
+  const writable = new WritableStream<Uint8Array>({
+    async write(chunk) {
+      await serialWrite(() => pipe.write(chunk));
+    },
+    async close() {
+      await serialWrite(() => pipe.closeWrite());
+    },
+    async abort() {
+      pipe.close();
+      reportClosed({ ok: false, reason: 'aborted' });
+    },
+  });
+
+  return new ArtiSocket({
+    readable,
+    writable,
+    closed,
+    closeWrite: () => serialWrite(() => pipe.closeWrite()),
+    close: () => {
+      pipe.close();
+      reportClosed({ ok: true });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
 // ArtiSocketProvider — multi-strategy connection manager
 // ---------------------------------------------------------------------------
 
@@ -201,10 +303,18 @@ export interface ArtiSocketProviderOptions {
   dial?: DialFn;
 
   /**
-   * Ordered list of strategies to try: `"direct"`, `"kps"`.
-   * Defaults based on environment and whether a gateway address is provided.
+   * Ordered list of strategies to try: `"direct"`, `"kps"`, `"snowflake"`.
+   * Defaults based on environment and whether a gateway address / snowflake
+   * dialer is provided.
    */
   strategies?: string[];
+
+  /**
+   * Snowflake dialer used by the `"snowflake"` strategy. When set, Snowflake is
+   * the first strategy tried in browsers: it needs no gateway because the
+   * Snowflake bridge is reached through volunteer proxies.
+   */
+  snowflake?: SnowflakeDialerLike;
 
   /**
    * Override the per-attempt deadline and failure cooldown. Advanced; mainly
@@ -232,6 +342,7 @@ export class ArtiSocketProvider {
   #states: GatewayState[] = [];
   #strategies: string[];
   #timing: GatewayTiming;
+  #snowflake: SnowflakeDialerLike | null;
 
   constructor(options: ArtiSocketProviderOptions = {}) {
     const addresses =
@@ -252,7 +363,8 @@ export class ArtiSocketProvider {
         notBefore: 0,
       });
     }
-    this.#strategies = options.strategies ?? defaultStrategies(this.#states.length > 0);
+    this.#strategies = options.strategies ?? defaultStrategies(this.#states.length > 0, !!options.snowflake);
+    this.#snowflake = options.snowflake ?? null;
     this.#timing = { ...DEFAULT_TIMING, ...options.timing };
   }
 
@@ -321,6 +433,8 @@ export class ArtiSocketProvider {
             return await this.#connectDirect(target);
           case 'kps':
             return await this.#connectKps(target);
+          case 'snowflake':
+            return await this.#connectSnowflake(target);
           default:
             throw new Error(`unknown strategy: ${strategy}`);
         }
@@ -359,6 +473,19 @@ export class ArtiSocketProvider {
     }
 
     throw new Error('direct TCP not available in this environment');
+  }
+
+  // -- Snowflake strategy ---------------------------------------------------
+
+  /**
+   * Dial the Snowflake bridge through a volunteer proxy. With bridges
+   * configured, Arti dials only the bridge address; every such dial gets its
+   * own Snowflake pipe (a WebRTC connection to a proxy).
+   */
+  async #connectSnowflake(target: string): Promise<ArtiSocket> {
+    if (!this.#snowflake) throw new Error('snowflake strategy requires a snowflake dialer');
+    const pipe = await this.#snowflake.dial();
+    return artiSocketFromSnowflakePipe(pipe);
   }
 
   // -- KPS gateway strategy -------------------------------------------------

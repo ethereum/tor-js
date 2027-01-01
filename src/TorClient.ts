@@ -34,9 +34,10 @@ export class TorClient {
     const hasGateway = Array.isArray(options.gateway)
       ? options.gateway.length > 0
       : !!options.gateway;
-    if (isBrowser() && !hasGateway && !options.socketProvider) {
+    if (isBrowser() && !hasGateway && !options.socketProvider && !options.snowflake) {
       throw new Error(
-        'TorClient: in the browser, you must configure a gateway (KPS address "ip:port:certhash") ' +
+        'TorClient: in the browser, you must configure a gateway (KPS address "ip:port:certhash"), ' +
+        'a snowflake dialer, or a custom socketProvider ' +
         'because browsers can\'t open regular TCP sockets.',
       );
     }
@@ -76,7 +77,7 @@ export class TorClient {
     // gateway KPS address ("ip:port:certhash") for tunneling; in Node.js/Deno
     // it connects via direct TCP.
     this.socketProvider = options.socketProvider
-      ?? new ArtiSocketProvider({ gateway: options.gateway, log: this.log });
+      ?? new ArtiSocketProvider({ gateway: options.gateway, snowflake: options.snowflake, log: this.log });
     const sp = this.socketProvider;
 
     let wasmOptions = new WasmTorClientOptions(
@@ -85,6 +86,10 @@ export class TorClient {
 
     const storage = options.storage ?? createAutoStorage();
     wasmOptions = wasmOptions.withStorage(storage);
+
+    if (options.bridges && options.bridges.length > 0) {
+      wasmOptions = wasmOptions.withBridges(options.bridges);
+    }
 
     // Fast bootstrap from a snapshot the caller supplies, else from the
     // gateway when one is configured. The archive is zstd-compressed; the

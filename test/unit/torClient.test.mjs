@@ -482,6 +482,23 @@ describe('TorClient', () => {
     })
   })
 
+  describe('bridges', () => {
+    test('bridge lines are passed through to the WASM options', async () => {
+      const lines = ['Bridge 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72']
+      const client = makeClient({ bridges: lines })
+      await client.ready()
+      assert.deepEqual(stub.options.at(-1).bridges, lines)
+      client.close()
+    })
+
+    test('no bridge lines means withBridges is not called', async () => {
+      const client = makeClient()
+      await client.ready()
+      assert.equal(stub.options.at(-1).bridges, undefined)
+      client.close()
+    })
+  })
+
   describe('browser guard', () => {
     // The check is synchronous in the constructor, so the globals only need
     // faking for that call.

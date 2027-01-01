@@ -23,6 +23,7 @@ arti-client = { git = "https://github.com/voltrevo/arti", rev = "ba45ceb903dbf70
     # whether or not a caller ever dials one. The CDN entry point is unaffected
     # in JS terms; its growth is in the fetched wasm.
     "onion-service-client",
+    "bridge-client",
 ]}
 tor-rtcompat = { git = "https://github.com/voltrevo/arti", rev = "ba45ceb903dbf7050ca1e2809de4231062c37a1c", default-features = false }
 tor-persist = { git = "https://github.com/voltrevo/arti", rev = "ba45ceb903dbf7050ca1e2809de4231062c37a1c", default-features = false }
