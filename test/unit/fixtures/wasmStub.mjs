@@ -76,6 +76,11 @@ export class TorClientOptions {
     this.fastBootstrap = cb
     return this
   }
+
+  withBridges(bridges) {
+    this.bridges = bridges
+    return this
+  }
 }
 
 export class TorClient {

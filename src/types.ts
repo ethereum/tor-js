@@ -1,6 +1,6 @@
 import type { Log } from './Log.js';
 import type { TorStorage } from '#wasm';
-import type { ArtiSocketProvider } from './socketProvider.js';
+import type { ArtiSocketProvider, SnowflakeDialerLike } from './socketProvider.js';
 
 export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
@@ -53,6 +53,22 @@ export type TorClientOptions = {
    * gateway is, and only used while storage holds no consensus.
    */
   bootstrap?: Uint8Array;
+
+  /**
+   * Snowflake dialer (from the `tor-js-snowflake` package). When set in a
+   * browser, the client reaches Tor through the Snowflake bridge via volunteer
+   * proxies and needs no gateway. Configure `bridges` with the Snowflake
+   * bridge line so Arti dials the bridge.
+   */
+  snowflake?: SnowflakeDialerLike;
+
+  /**
+   * Tor bridge lines (e.g. `"Bridge 192.0.2.3:80 <fingerprint>"`). When set,
+   * Arti uses these bridges as its entry guards and dials them through the
+   * socket provider. Pair with a `socketProvider` that maps the bridge address
+   * to a pluggable transport (e.g. Snowflake).
+   */
+  bridges?: string[];
 };
 
 export type { TorStorage } from '#wasm';

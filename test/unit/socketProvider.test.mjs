@@ -311,3 +311,56 @@ describe('gatewayFetch (fast bootstrap)', () => {
     await assert.rejects(() => provider.gatewayFetch('/bootstrap.zip.zst'), /no gateway configured/)
   })
 })
+
+describe('snowflake strategy', () => {
+  function fakePipe({ chunks = [new Uint8Array([1, 2, 3]), new Uint8Array(0)] } = {}) {
+    const pipe = {
+      reads: 0,
+      writes: [],
+      closeWriteCalls: 0,
+      closeCalls: 0,
+      async read(max) {
+        pipe.reads++
+        return chunks.shift() ?? new Uint8Array(0)
+      },
+      async write(data) { pipe.writes.push(data); return data.length },
+      async closeWrite() { pipe.closeWriteCalls++ },
+      close() { pipe.closeCalls++ },
+    }
+    return pipe
+  }
+
+  test('dials the injected snowflake dialer and wraps the pipe', async () => {
+    const pipe = fakePipe()
+    let dials = 0
+    const provider = new ArtiSocketProvider({
+      strategies: ['snowflake'],
+      snowflake: { async dial() { dials++; return pipe } },
+    })
+
+    const sock = await provider.connect('192.0.2.3:80')
+    assert.equal(dials, 1)
+
+    // read the first chunk through the readable side
+    const reader = sock.readable.getReader()
+    const first = await reader.read()
+    assert.deepEqual([...first.value], [1, 2, 3])
+    const second = await reader.read()
+    assert.equal(second.done, true, 'empty pipe read means EOF')
+
+    // write through the writable side
+    const writer = sock.writable.getWriter()
+    await writer.write(new Uint8Array([9, 8]))
+    await writer.close()
+    assert.deepEqual(pipe.writes.map((b) => [...b]), [[9, 8]])
+    assert.equal(pipe.closeWriteCalls, 1)
+
+    sock.close()
+    assert.equal(pipe.closeCalls, 1)
+  })
+
+  test('requires a dialer when the snowflake strategy is selected', async () => {
+    const provider = new ArtiSocketProvider({ strategies: ['snowflake'] })
+    await assert.rejects(() => provider.connect('192.0.2.3:80'), /requires a snowflake dialer/)
+  })
+})
